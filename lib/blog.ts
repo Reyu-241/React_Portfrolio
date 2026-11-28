@@ -1,5 +1,6 @@
 import matter from "gray-matter";
 import { randomUUID } from "node:crypto";
+import type { Dirent } from "node:fs";
 import { mkdir, readFile, readdir, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { createClient } from "@/lib/supabase/server";
@@ -10,6 +11,7 @@ import {
 import type { BlogPost, BlogPostMetadata } from "@/types/blog";
 
 const postsDirectory = path.join(process.cwd(), "content", "blog");
+const blogStorageTimeoutMs = 5_000;
 export { isBlogPostMetadata, isValidBlogSlug } from "@/lib/blog-validation";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -20,8 +22,29 @@ export function isBlogPostsTableMissing(error: { code?: string }) {
   return error.code === "42P01" || error.code === "PGRST205";
 }
 
-function isSupabaseFetchUnavailable(error: { message?: string }) {
-  return error.message === "TypeError: fetch failed";
+function hasErrorCode(error: unknown, code: string): boolean {
+  return error instanceof Error && "code" in error && error.code === code;
+}
+
+function isSupabaseFetchUnavailable(error: {
+  code?: string;
+  details?: string;
+  message?: string;
+}) {
+  if (error.code) {
+    return false;
+  }
+
+  return /fetch failed|network error|enotfound|eai_again|econnrefused|econnreset|etimedout|aborted/i.test(
+    `${error.message ?? ""}\n${error.details ?? ""}`,
+  );
+}
+
+function isSupabaseConfigured() {
+  return Boolean(
+    process.env.NEXT_PUBLIC_SUPABASE_URL &&
+      process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY,
+  );
 }
 
 function parsePost(slug: string, source: string): BlogPost {
@@ -55,7 +78,17 @@ function parsePost(slug: string, source: string): BlogPost {
 }
 
 async function getFileBlogPosts(): Promise<BlogPost[]> {
-  const entries = await readdir(postsDirectory, { withFileTypes: true });
+  let entries: Dirent[];
+  try {
+    entries = await readdir(postsDirectory, { withFileTypes: true });
+  } catch (error) {
+    if (hasErrorCode(error, "ENOENT")) {
+      return [];
+    }
+
+    throw error;
+  }
+
   const slugs = entries
     .filter(
       (entry) =>
@@ -101,12 +134,23 @@ function parseDatabasePost(value: unknown): BlogPost {
 
 export async function getAllBlogPosts(): Promise<BlogPost[]> {
   const filePosts = await getFileBlogPosts();
+  if (!isSupabaseConfigured()) {
+    console.warn(
+      "Supabase is not configured. Showing local Markdown blog posts.",
+    );
+    return filePosts.sort((left, right) =>
+      right.date.localeCompare(left.date),
+    );
+  }
+
   const supabase = await createClient();
   const { data, error } = await supabase
     .from("blog_posts")
     .select("slug, date, title, tagline, preview, image, content")
     .eq("is_published", true)
-    .order("date", { ascending: false });
+    .order("date", { ascending: false })
+    .abortSignal(AbortSignal.timeout(blogStorageTimeoutMs))
+    .retry(false);
 
   if (
     error &&
@@ -141,40 +185,44 @@ export async function getBlogPost(slug: string): Promise<BlogPost | undefined> {
     return undefined;
   }
 
-  const supabase = await createClient();
-  const { data, error } = await supabase
-    .from("blog_posts")
-    .select("slug, date, title, tagline, preview, image, content")
-    .eq("slug", slug)
-    .eq("is_published", true)
-    .maybeSingle();
-
-  if (
-    error &&
-    !isBlogPostsTableMissing(error) &&
-    !isSupabaseFetchUnavailable(error)
-  ) {
-    throw new Error(`Blog post could not be loaded: ${error.message}`);
-  }
-  if (error && isSupabaseFetchUnavailable(error)) {
+  if (!isSupabaseConfigured()) {
     console.warn(
-      "Supabase blog storage is unreachable. Checking local Markdown posts.",
-      error.message,
+      "Supabase is not configured. Checking local Markdown blog posts.",
     );
-  }
-  if (data) {
-    return parseDatabasePost(data);
+  } else {
+    const supabase = await createClient();
+    const { data, error } = await supabase
+      .from("blog_posts")
+      .select("slug, date, title, tagline, preview, image, content")
+      .eq("slug", slug)
+      .abortSignal(AbortSignal.timeout(blogStorageTimeoutMs))
+      .retry(false)
+      .eq("is_published", true)
+      .maybeSingle();
+
+    if (
+      error &&
+      !isBlogPostsTableMissing(error) &&
+      !isSupabaseFetchUnavailable(error)
+    ) {
+      throw new Error(`Blog post could not be loaded: ${error.message}`);
+    }
+    if (error && isSupabaseFetchUnavailable(error)) {
+      console.warn(
+        "Supabase blog storage is unreachable. Checking local Markdown posts.",
+        error.message,
+      );
+    }
+    if (data) {
+      return parseDatabasePost(data);
+    }
   }
 
   try {
     const source = await readFile(path.join(postsDirectory, `${slug}.md`), "utf8");
     return parsePost(slug, source);
   } catch (fileError) {
-    if (
-      fileError instanceof Error &&
-      "code" in fileError &&
-      fileError.code === "ENOENT"
-    ) {
+    if (hasErrorCode(fileError, "ENOENT")) {
       return undefined;
     }
 

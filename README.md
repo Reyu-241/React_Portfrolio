@@ -72,7 +72,9 @@ published, edited, and deleted at `/admin/blog`. Case-study content and blog
 records are protected by row-level security. The `/edit` tools and their
 write APIs are development-only and save local Markdown files under
 `content/blog/`. If Supabase is temporarily unreachable, public blog pages fall
-back to Markdown posts in that directory.
+back to Markdown posts in that directory. Supabase is optional when running
+locally if you only need to view local Markdown posts; database-managed posts
+and admin tools require valid Supabase credentials.
 
 ```md
 ---
