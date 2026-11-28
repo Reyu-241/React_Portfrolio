@@ -71,7 +71,8 @@ Admin-managed blog articles are stored in Supabase and can be created as drafts,
 published, edited, and deleted at `/admin/blog`. Case-study content and blog
 records are protected by row-level security. The `/edit` tools and their
 write APIs are development-only and save local Markdown files under
-`content/blog/`.
+`content/blog/`. If Supabase is temporarily unreachable, public blog pages fall
+back to Markdown posts in that directory.
 
 ```md
 ---
@@ -85,7 +86,7 @@ image: ""
 Write the article body in Markdown.
 ```
 
-Live URL: _Add after deployment._
+Live URL: _https://angelo-pensalfine-portfolilo.vercel.app_
 
 ## AI tool disclosure
 

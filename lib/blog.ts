@@ -20,6 +20,10 @@ export function isBlogPostsTableMissing(error: { code?: string }) {
   return error.code === "42P01" || error.code === "PGRST205";
 }
 
+function isSupabaseFetchUnavailable(error: { message?: string }) {
+  return error.message === "TypeError: fetch failed";
+}
+
 function parsePost(slug: string, source: string): BlogPost {
   const parsed = matter(source);
   const metadata = parsed.data as Record<string, unknown>;
@@ -104,8 +108,19 @@ export async function getAllBlogPosts(): Promise<BlogPost[]> {
     .eq("is_published", true)
     .order("date", { ascending: false });
 
-  if (error && !isBlogPostsTableMissing(error)) {
+  if (
+    error &&
+    !isBlogPostsTableMissing(error) &&
+    !isSupabaseFetchUnavailable(error)
+  ) {
     throw new Error(`Blog posts could not be loaded: ${error.message}`);
+  }
+
+  if (error && isSupabaseFetchUnavailable(error)) {
+    console.warn(
+      "Supabase blog storage is unreachable. Showing local Markdown posts.",
+      error.message,
+    );
   }
 
   const posts = error ? [] : (data as unknown[]).map(parseDatabasePost);
@@ -134,8 +149,18 @@ export async function getBlogPost(slug: string): Promise<BlogPost | undefined> {
     .eq("is_published", true)
     .maybeSingle();
 
-  if (error && !isBlogPostsTableMissing(error)) {
+  if (
+    error &&
+    !isBlogPostsTableMissing(error) &&
+    !isSupabaseFetchUnavailable(error)
+  ) {
     throw new Error(`Blog post could not be loaded: ${error.message}`);
+  }
+  if (error && isSupabaseFetchUnavailable(error)) {
+    console.warn(
+      "Supabase blog storage is unreachable. Checking local Markdown posts.",
+      error.message,
+    );
   }
   if (data) {
     return parseDatabasePost(data);
